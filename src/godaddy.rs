@@ -338,14 +338,13 @@ impl RegistrarModule for GoDaddy {
         })
     }
 
-    fn get_dns<'a>(&'a self, domain: &'a str) -> BoxFuture<'a, RegistrarResult<Vec<DnsZoneRecord>>> {
+    fn get_dns<'a>(
+        &'a self,
+        domain: &'a str,
+    ) -> BoxFuture<'a, RegistrarResult<Vec<DnsZoneRecord>>> {
         Box::pin(async move {
             let v = self
-                .gd(
-                    "GET",
-                    &format!("/v1/domains/{}/records", enc(domain)),
-                    None,
-                )
+                .gd("GET", &format!("/v1/domains/{}/records", enc(domain)), None)
                 .await?;
             let mut out = vec![];
             for r in v.as_array().into_iter().flatten() {
@@ -458,7 +457,10 @@ mod tests {
             r.transfer("pelty.io", "bad", "").await,
             Err(RegistrarError::BadAuthCode)
         ));
-        t.push(200, r#"[{"type":"A","name":"@","data":"1.2.3.4","ttl":600}]"#);
+        t.push(
+            200,
+            r#"[{"type":"A","name":"@","data":"1.2.3.4","ttl":600}]"#,
+        );
         assert_eq!(r.get_dns("pelty.io").await.unwrap()[0].value, "1.2.3.4");
         t.push(200, "");
         r.replace_dns(
