@@ -3,7 +3,7 @@
 use md5::{Digest, Md5};
 use pelty_addon_registrar_common::*;
 use pelty_provisioning::registrar::{
-    Contact, RegistrarError, RegistrarModule, RegistrarResult, RemoteDomain,
+    Contact, DnsZoneRecord, RegistrarError, RegistrarModule, RegistrarResult, RemoteDomain,
 };
 use pelty_provisioning::registrars::{RegRequest, RegTransport};
 use pelty_provisioning::BoxFuture;
@@ -337,6 +337,60 @@ impl RegistrarModule for GoDaddy {
             }
         })
     }
+
+    fn get_dns<'a>(&'a self, domain: &'a str) -> BoxFuture<'a, RegistrarResult<Vec<DnsZoneRecord>>> {
+        Box::pin(async move {
+            let v = self
+                .gd(
+                    "GET",
+                    &format!("/v1/domains/{}/records", enc(domain)),
+                    None,
+                )
+                .await?;
+            let mut out = vec![];
+            for r in v.as_array().into_iter().flatten() {
+                out.push(DnsZoneRecord {
+                    rtype: r["type"].as_str().unwrap_or("A").into(),
+                    host: r["name"].as_str().unwrap_or("@").into(),
+                    value: r["data"].as_str().unwrap_or_default().into(),
+                    ttl: r["ttl"].as_u64().unwrap_or(600) as u32,
+                    priority: r["priority"].as_u64().map(|p| p as u32),
+                });
+            }
+            Ok(out)
+        })
+    }
+
+    fn replace_dns<'a>(
+        &'a self,
+        domain: &'a str,
+        records: &'a [DnsZoneRecord],
+    ) -> BoxFuture<'a, RegistrarResult<()>> {
+        Box::pin(async move {
+            let body: Vec<Value> = records
+                .iter()
+                .map(|r| {
+                    let mut o = json!({
+                        "type": r.rtype,
+                        "name": r.host,
+                        "data": r.value,
+                        "ttl": r.ttl,
+                    });
+                    if let Some(pr) = r.priority {
+                        o["priority"] = json!(pr);
+                    }
+                    o
+                })
+                .collect();
+            self.gd(
+                "PUT",
+                &format!("/v1/domains/{}/records", enc(domain)),
+                Some(json!(body)),
+            )
+            .await
+            .map(|_| ())
+        })
+    }
 }
 
 #[cfg(test)]
@@ -397,5 +451,28 @@ mod tests {
         t.push(204, "");
         r.set_nameservers("pelty.io", &["n1".into()]).await.unwrap();
         assert_eq!(t.requests()[5].method, "PATCH");
+        t.push(200, r#"{"orderId":9}"#);
+        r.renew("pelty.io", 2, "2027-06-01").await.unwrap();
+        t.push(422, r#"{"message":"Invalid authorization code"}"#);
+        assert!(matches!(
+            r.transfer("pelty.io", "bad", "").await,
+            Err(RegistrarError::BadAuthCode)
+        ));
+        t.push(200, r#"[{"type":"A","name":"@","data":"1.2.3.4","ttl":600}]"#);
+        assert_eq!(r.get_dns("pelty.io").await.unwrap()[0].value, "1.2.3.4");
+        t.push(200, "");
+        r.replace_dns(
+            "pelty.io",
+            &[DnsZoneRecord {
+                rtype: "TXT".into(),
+                host: "@".into(),
+                value: "v=spf1 -all".into(),
+                ttl: 600,
+                priority: None,
+            }],
+        )
+        .await
+        .unwrap();
+        assert_eq!(t.requests().last().unwrap().method, "PUT");
     }
 }
